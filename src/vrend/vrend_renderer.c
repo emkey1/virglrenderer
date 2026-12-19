@@ -374,7 +374,9 @@ struct global_renderer_state {
    cnd_t poll_cond;
 
    float tess_factors[6];
+   /* the fence channel: read end, and write end (the same eventfd, or a pipe) */
    int eventfd;
+   int eventfd_write;
 
    uint32_t max_draw_buffers;
    uint32_t max_texture_buffer_size;
@@ -7461,7 +7463,7 @@ static void wait_sync(struct vrend_fence *fence)
    mtx_unlock(&vrend_state.fence_mutex);
 
    if (!vrend_state.use_async_fence_cb) {
-      if (write_eventfd(vrend_state.eventfd, 1))
+      if (write_eventfd(vrend_state.eventfd_write, 1))
          perror("failed to write to eventfd\n");
       return;
    }
@@ -7474,7 +7476,7 @@ static void wait_sync(struct vrend_fence *fence)
     * the current fence. */
    if (signal_poll) {
       mtx_lock(&vrend_state.poll_mutex);
-      if (write_eventfd(vrend_state.eventfd, 1))
+      if (write_eventfd(vrend_state.eventfd_write, 1))
          perror("failed to write to eventfd\n");
 
       struct timespec ts;
@@ -7553,8 +7555,12 @@ static void vrend_renderer_use_threaded_sync(void)
    }
 
    if (vrend_state.eventfd == -1) {
-      vrend_state.eventfd = create_eventfd(0);
-      if (vrend_state.eventfd == -1) {
+      /* An eventfd, or where there is none (Darwin) a nonblocking pipe: without
+       * a channel the sync thread would not start, and every fence would wait
+       * for the next vrend_renderer_poll(). */
+      if (create_fence_pipe(&vrend_state.eventfd, &vrend_state.eventfd_write)) {
+         vrend_state.eventfd = -1;
+         vrend_state.eventfd_write = -1;
          virgl_error("Failed to create eventfd\n");
          vrend_clicbs->destroy_gl_context_surfaceless(vrend_state.sync_context);
          return;
@@ -7571,8 +7577,11 @@ static void vrend_renderer_use_threaded_sync(void)
 
    vrend_state.sync_thread = u_thread_create(thread_sync, NULL);
    if (!vrend_state.sync_thread) {
+      if (vrend_state.eventfd_write != vrend_state.eventfd)
+         close(vrend_state.eventfd_write);
       close(vrend_state.eventfd);
       vrend_state.eventfd = -1;
+      vrend_state.eventfd_write = -1;
       vrend_clicbs->destroy_gl_context_surfaceless(vrend_state.sync_context);
       cnd_destroy(&vrend_state.fence_cond);
       mtx_destroy(&vrend_state.fence_mutex);
@@ -7901,6 +7910,7 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
    }
 
    vrend_state.eventfd = -1;
+   vrend_state.eventfd_write = -1;
    if (flags & VREND_USE_THREAD_SYNC) {
       if (flags & VREND_USE_ASYNC_FENCE_CB)
          vrend_state.use_async_fence_cb = true;
@@ -7952,8 +7962,11 @@ vrend_renderer_fini(void)
    vrend_state.finishing = true;
 
    if (vrend_state.eventfd != -1) {
+      if (vrend_state.eventfd_write != vrend_state.eventfd)
+         close(vrend_state.eventfd_write);
       close(vrend_state.eventfd);
       vrend_state.eventfd = -1;
+      vrend_state.eventfd_write = -1;
    }
 
    vrend_free_fences();

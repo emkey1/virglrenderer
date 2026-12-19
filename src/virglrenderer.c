@@ -839,7 +839,7 @@ int virgl_renderer_init(void *cookie, int flags, struct virgl_renderer_callbacks
     * The proxy path only needs a fence signalling channel, which
     * create_fence_pipe() provides on non-Linux too (a pipe instead of an
     * eventfd); strip the flag only where neither exists.  vrend's stricter
-    * eventfd requirement is handled at its init below. */
+    * fence channel is the same one (see below). */
    if ((!has_eventfd() && !has_fence_pipe()) || getenv("VIRGL_DISABLE_MT"))
       flags &= ~VIRGL_RENDERER_THREAD_SYNC;
 
@@ -943,10 +943,10 @@ int virgl_renderer_init(void *cookie, int flags, struct virgl_renderer_callbacks
          goto fail;
       }
 
-      /* vrend's sync thread requires a real eventfd (it creates one
-       * internally); without one, keep vrend on the poll path -- the pipe
-       * fallback above is scoped to the proxy. */
-      if (has_eventfd()) {
+      /* vrend's sync thread signals through create_fence_pipe(): an eventfd,
+       * or elsewhere (Darwin) a nonblocking pipe.  Without it every fence
+       * waits for the client's next virgl_renderer_poll(). */
+      if (has_eventfd() || has_fence_pipe()) {
          if (flags & VIRGL_RENDERER_THREAD_SYNC)
             renderer_flags |= VREND_USE_THREAD_SYNC;
          if (flags & VIRGL_RENDERER_ASYNC_FENCE_CB)
