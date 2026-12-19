@@ -69,6 +69,10 @@ warnings = [
    '-Wno-overlength-strings',
    '-Wno-missing-field-initializers',
    '-Werror=format',
+   # iSH-AOK: venus/vkr_transport.c sizes arrays with const variables, which
+   # clang folds to constants and says so on every build (on even at
+   # warning_level=0).
+   '-Wno-gnu-folding-constant',
 ]
 
 add_project_arguments(cc.get_supported_arguments(warnings), language : 'c')
