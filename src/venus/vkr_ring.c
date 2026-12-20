@@ -115,6 +115,18 @@ vkr_ring_init_dispatch(struct vkr_ring *ring, struct vkr_context *ctx)
    ring->dispatch.decoder = (struct vn_cs_decoder *)&ring->decoder;
 }
 
+/*
+ * Mesa's venus (25.0) does not notify an idle ring when it notified less than
+ * the ring's idle timeout ago, by its own clock, and asks for a 1 ms timeout.
+ * With the two equal, a guest clock a little behind the host's (an emulated
+ * guest) skips a notify the ring needed: the ring sleeps with commands in it
+ * until some later call notifies, and a guest polling fence feedback waits
+ * seconds. So the ring stays awake longer than the guest asks, and while idle
+ * looks at the tail now and then before it blocks for good.
+ */
+#define VKR_RING_MIN_IDLE_TIMEOUT_NS (4ull * 1000 * 1000)
+#define VKR_RING_IDLE_RECHECK_MAX_MS 64
+
 struct vkr_ring *
 vkr_ring_create(const struct vkr_ring_layout *layout,
                 struct vkr_context *ctx,
@@ -144,7 +156,7 @@ vkr_ring_create(const struct vkr_ring_layout *layout,
 
    vkr_ring_init_dispatch(ring, ctx);
 
-   ring->idle_timeout = idle_timeout;
+   ring->idle_timeout = MAX2(idle_timeout, VKR_RING_MIN_IDLE_TIMEOUT_NS);
 
    if (mtx_init(&ring->mutex, mtx_plain) != thrd_success)
       goto err_mtx_init;
@@ -253,6 +265,30 @@ vkr_ring_submit_cmd(struct vkr_ring *ring,
    return true;
 }
 
+/* Waits for a notify; false when the ring has commands no notify announced. */
+static bool
+vkr_ring_wait_notify(struct vkr_ring *ring, uint32_t *recheck_ms, int *ret)
+{
+   if (*recheck_ms > VKR_RING_IDLE_RECHECK_MAX_MS) {
+      *ret = cnd_wait(&ring->cond, &ring->mutex);
+      return true;
+   }
+
+   struct timespec ts;
+   timespec_get(&ts, TIME_UTC);
+   ts.tv_nsec += (long)*recheck_ms * 1000000;
+   ts.tv_sec += ts.tv_nsec / 1000000000;
+   ts.tv_nsec %= 1000000000;
+   *recheck_ms *= 2;
+
+   *ret = cnd_timedwait(&ring->cond, &ring->mutex, &ts);
+   if (*ret == thrd_busy || *ret == thrd_timeout) { /* Mesa's compat says busy */
+      *ret = thrd_success;
+      return ring->buffer.cur == vkr_ring_load_tail(ring);
+   }
+   return true;
+}
+
 static int
 vkr_ring_thread(void *arg)
 {
@@ -289,8 +325,11 @@ vkr_ring_thread(void *arg)
          TRACE_SCOPE("ring idle");
 
          mtx_lock(&ring->mutex);
+         uint32_t recheck_ms = 1;
          while (ring->started && !ring->pending_notify) {
-            ret = cnd_wait(&ring->cond, &ring->mutex);
+            const bool notified = vkr_ring_wait_notify(ring, &recheck_ms, &ret);
+            if (ret == thrd_success && !notified)
+               break;
             if (ret != thrd_success) {
                vkr_log("%s: ring idle cnd_wait has failed(%d)", __func__, ret);
                ret = -EINVAL;
