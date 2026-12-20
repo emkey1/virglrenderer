@@ -246,6 +246,11 @@ if with_venus
    virgl_sources += venus_sources
    virgl_sources += venus_codegen
    virgl_depends += [venus_dep]
+   if with_host_darwin
+      # vkr_objc_guard: Objective-C exceptions from MoltenVK end one context
+      virgl_sources += ['venus/vkr_objc_guard.m']
+      virgl_depends += [dependency('appleframeworks', modules : ['Foundation'])]
+   endif
 endif
 
 if with_neptune
