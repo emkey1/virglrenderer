@@ -364,6 +364,14 @@ static struct vrend_format_table gles_bgra_formats[] = {
   { VIRGL_FORMAT_B8G8R8A8_SRGB,  GL_SRGB8_ALPHA8, GL_RGBA,     GL_UNSIGNED_BYTE, NO_SWIZZLE, view_class_32 },
 };
 
+/* A big-endian guest's 32-bit pixels (Mac OS X on PowerPC): the bytes A, R, G, B.
+ * GLES has no upload format for them, so like BGRA they are stored as RGBA8 and
+ * reordered on the CPU (vrend_swizzle_data_argb). */
+static struct vrend_format_table gles_argb_formats[] = {
+  { VIRGL_FORMAT_X8R8G8B8_UNORM, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, RGB1_SWIZZLE, view_class_32 },
+  { VIRGL_FORMAT_A8R8G8B8_UNORM, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, NO_SWIZZLE, view_class_32 },
+};
+
 static bool color_format_can_readback(struct vrend_format_table *virgl_format, int gles_ver)
 {
    GLint imp = 0;
@@ -607,6 +615,7 @@ void vrend_build_format_list_gles(void)
    * transfers to/from the host.
    */
   add_formats(gles_bgra_formats);
+  add_formats(gles_argb_formats);
 
   /* The Z32 format is required, but OpenGL ES does not support
    * using it as a depth buffer. We just fake support with Z24
