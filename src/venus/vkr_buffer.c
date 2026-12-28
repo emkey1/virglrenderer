@@ -5,6 +5,8 @@
 
 #include "vkr_buffer.h"
 
+#include "vkr_device_memory.h"
+
 #include "vkr_dma_buf_emul.h"
 
 #include "vkr_buffer_gen.h"
@@ -94,6 +96,10 @@ vkr_dispatch_vkBindBufferMemory(UNUSED struct vn_dispatch_context *dispatch,
    struct vkr_device *dev = vkr_device_from_handle(args->device);
    struct vn_device_proc_table *vk = &dev->proc_table;
 
+   struct vkr_device_memory *mem = vkr_device_memory_from_handle(args->memory);
+   if (mem)
+      vkr_device_memory_note_buffer(mem);
+
    vn_replace_vkBindBufferMemory_args_handle(args);
    args->ret =
       vk->BindBufferMemory(args->device, args->buffer, args->memory, args->memoryOffset);
@@ -105,6 +111,13 @@ vkr_dispatch_vkBindBufferMemory2(UNUSED struct vn_dispatch_context *dispatch,
 {
    struct vkr_device *dev = vkr_device_from_handle(args->device);
    struct vn_device_proc_table *vk = &dev->proc_table;
+
+   for (uint32_t i = 0; i < args->bindInfoCount; i++) {
+      struct vkr_device_memory *mem =
+         vkr_device_memory_from_handle(args->pBindInfos[i].memory);
+      if (mem)
+         vkr_device_memory_note_buffer(mem);
+   }
 
    vn_replace_vkBindBufferMemory2_args_handle(args);
    args->ret = vk->BindBufferMemory2(args->device, args->bindInfoCount, args->pBindInfos);

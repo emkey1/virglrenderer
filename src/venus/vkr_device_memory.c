@@ -4,6 +4,13 @@
  */
 
 #include "vkr_device_memory.h"
+#include "vkr_image.h"
+
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include <math.h>
 
@@ -289,13 +296,86 @@ vkr_mem_account(uint64_t size, uint32_t type, uint32_t flags, bool add)
    }
 }
 
-/* iSH-AOK: the totals, for /proc/ish/host_vm. */
-void vkr_aok_mem_stats(uint64_t *bytes, uint32_t *count);
-void
-vkr_aok_mem_stats(uint64_t *bytes, uint32_t *count)
+/* AOK-Workstation: every live allocation, for /proc/ish/gpu_memory: whose it
+ * is, how it is backed, what is bound to it, and how much of it is in memory.
+ */
+static struct list_head vkr_mem_list = { &vkr_mem_list, &vkr_mem_list };
+static mtx_t vkr_mem_list_mutex;
+static once_flag vkr_mem_list_once = ONCE_FLAG_INIT;
+
+static void
+vkr_mem_list_init(void)
 {
-   *bytes = atomic_load(&vkr_mem_live_bytes);
-   *count = atomic_load(&vkr_mem_live_count);
+   mtx_init(&vkr_mem_list_mutex, mtx_plain);
+}
+
+/* fs/proc/ish.c has the same struct: keep them alike. */
+struct vkr_aok_mem {
+   uint32_t ctx_id;
+   const char *program;
+   uint64_t size;
+   uint64_t resident;   /* of shared memory made here; UINT64_MAX: not known */
+   uint32_t flags;      /* VkMemoryPropertyFlags */
+   bool shared;         /* shared memory, which the guest can map */
+   bool imported;       /* another allocation's shared memory: costs nothing */
+   uint32_t images, buffers;
+   uint32_t width, height, format, usage;   /* of the last image bound */
+};
+void vkr_aok_mem_each(void (*fn)(const struct vkr_aok_mem *, void *), void *arg);
+void
+vkr_aok_mem_each(void (*fn)(const struct vkr_aok_mem *, void *), void *arg)
+{
+   call_once(&vkr_mem_list_once, vkr_mem_list_init);
+   mtx_lock(&vkr_mem_list_mutex);
+   list_for_each_entry (struct vkr_device_memory, mem, &vkr_mem_list, aok_link) {
+      struct vkr_aok_mem info = {
+         .ctx_id = mem->aok_ctx_id,
+         .program = mem->aok_program,
+         .size = mem->allocation_size,
+         .resident = UINT64_MAX,
+         .flags = mem->property_flags,
+         .shared = mem->mtl_shm != NULL,
+         .imported = mem->aok_imported,
+         .images = atomic_load(&mem->aok_images),
+         .buffers = atomic_load(&mem->aok_buffers),
+         .width = atomic_load(&mem->aok_width),
+         .height = atomic_load(&mem->aok_height),
+         .format = atomic_load(&mem->aok_format),
+         .usage = atomic_load(&mem->aok_usage),
+      };
+#ifdef __APPLE__
+      if (mem->mtl_shm && mem->mtl_shm->shm_ptr) {
+         /* mincore answers in the host's pages, whatever getpagesize says */
+         const size_t page = vm_kernel_page_size;
+         const size_t pages = (mem->mtl_shm->shm_size + page - 1) / page;
+         char *in_core = calloc(pages, 1);
+         if (in_core && mincore(mem->mtl_shm->shm_ptr, mem->mtl_shm->shm_size, in_core) == 0) {
+            info.resident = 0;
+            for (size_t i = 0; i < pages; i++)
+               info.resident += (in_core[i] & 1) ? page : 0;
+         }
+         free(in_core);
+      }
+#endif
+      fn(&info, arg);
+   }
+   mtx_unlock(&vkr_mem_list_mutex);
+}
+
+void
+vkr_device_memory_note_image(struct vkr_device_memory *mem, const struct vkr_image *image)
+{
+   atomic_store(&mem->aok_width, image->aok_width);
+   atomic_store(&mem->aok_height, image->aok_height);
+   atomic_store(&mem->aok_format, image->aok_format);
+   atomic_store(&mem->aok_usage, image->aok_usage);
+   atomic_fetch_add(&mem->aok_images, 1);
+}
+
+void
+vkr_device_memory_note_buffer(struct vkr_device_memory *mem)
+{
+   atomic_fetch_add(&mem->aok_buffers, 1);
 }
 
 /* iSH-AOK: a failed allocation is otherwise silent here, and Venus may
@@ -569,7 +649,15 @@ vkr_allocate_memory(struct vn_dispatch_context *dispatch,
    mem->mtl_shm = mtl_shm;
    mem->allocation_size = alloc_info->allocationSize;
    mem->memory_type_index = mem_type_index;
+   mem->aok_ctx_id = ctx->ctx_id;
+   snprintf(mem->aok_program, sizeof(mem->aok_program), "%s",
+            ctx->debug_name ? ctx->debug_name : "");
+   mem->aok_imported = res_info != NULL;
    vkr_mem_account(mem->allocation_size, mem_type_index, property_flags, true);
+   call_once(&vkr_mem_list_once, vkr_mem_list_init);
+   mtx_lock(&vkr_mem_list_mutex);
+   list_addtail(&mem->aok_link, &vkr_mem_list);
+   mtx_unlock(&vkr_mem_list_mutex);
 }
 
 static void
@@ -687,6 +775,9 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
    /* Here rather than in vkFreeMemory: a device torn down with its memory
     * still allocated (a client that died) releases it here too. */
    vkr_mem_account(mem->allocation_size, mem->memory_type_index, mem->property_flags, false);
+   mtx_lock(&vkr_mem_list_mutex);
+   list_del(&mem->aok_link);
+   mtx_unlock(&vkr_mem_list_mutex);
    vkr_mtl_shm_free(mem->mtl_shm);
    if (mem->gbm_bo)
       vkr_gbm_bo_destroy(mem->gbm_bo);

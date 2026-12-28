@@ -12,6 +12,9 @@ struct vkr_image {
    struct vkr_object base;
    /* iSH-AOK: shares memory as a dma-buf (vkr_dma_buf_emul.h) */
    bool dma_buf;
+
+   /* AOK-Workstation: for the memory list (vkr_device_memory_note_image) */
+   uint32_t aok_width, aok_height, aok_format, aok_usage;
 };
 VKR_DEFINE_OBJECT_CAST(image, VK_OBJECT_TYPE_IMAGE, VkImage)
 

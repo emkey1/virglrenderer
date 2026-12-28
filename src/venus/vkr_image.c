@@ -5,6 +5,8 @@
 
 #include "vkr_image.h"
 
+#include "vkr_device_memory.h"
+
 #include "vkr_image_gen.h"
 #include "vkr_physical_device.h"
 #include "vkr_dma_buf_emul.h"
@@ -60,6 +62,10 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
    if (!image)
       return;
    image->dma_buf = dma_buf;
+   image->aok_width = args->pCreateInfo->extent.width;
+   image->aok_height = args->pCreateInfo->extent.height;
+   image->aok_format = args->pCreateInfo->format;
+   image->aok_usage = args->pCreateInfo->usage;
 
    /* iSH-AOK: an imported LINEAR buffer is only this image if the host lays
     * its rows out the same way -- a pitch MoltenVK could not take. */
@@ -153,6 +159,11 @@ vkr_dispatch_vkBindImageMemory(UNUSED struct vn_dispatch_context *dispatch,
    struct vkr_device *dev = vkr_device_from_handle(args->device);
    struct vn_device_proc_table *vk = &dev->proc_table;
 
+   struct vkr_device_memory *mem = vkr_device_memory_from_handle(args->memory);
+   struct vkr_image *image = vkr_image_from_handle(args->image);
+   if (mem && image)
+      vkr_device_memory_note_image(mem, image);
+
    vn_replace_vkBindImageMemory_args_handle(args);
    args->ret =
       vk->BindImageMemory(args->device, args->image, args->memory, args->memoryOffset);
@@ -164,6 +175,14 @@ vkr_dispatch_vkBindImageMemory2(UNUSED struct vn_dispatch_context *dispatch,
 {
    struct vkr_device *dev = vkr_device_from_handle(args->device);
    struct vn_device_proc_table *vk = &dev->proc_table;
+
+   for (uint32_t i = 0; i < args->bindInfoCount; i++) {
+      struct vkr_device_memory *mem =
+         vkr_device_memory_from_handle(args->pBindInfos[i].memory);
+      struct vkr_image *image = vkr_image_from_handle(args->pBindInfos[i].image);
+      if (mem && image)
+         vkr_device_memory_note_image(mem, image);
+   }
 
    vn_replace_vkBindImageMemory2_args_handle(args);
    args->ret = vk->BindImageMemory2(args->device, args->bindInfoCount, args->pBindInfos);
